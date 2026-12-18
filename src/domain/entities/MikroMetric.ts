@@ -11,8 +11,14 @@ import {
   CannotAddMoreItemsToArrayError,
   HasNonAsciiCharactersError,
   LengthNotWithinBoundsError,
-  MissingRequiredStartParamsError
+  MissingRequiredStartParamsError,
+  ReservedPropertyKeyError
 } from '../../application/errors/errors.js';
+
+/**
+ * @description Property keys that are part of the EMF envelope and may never be overridden.
+ */
+const RESERVED_KEYS = new Set(['_aws']);
 
 /**
  * @description MikroMetric is a Lambda-oriented lightweight wrapper
@@ -41,16 +47,23 @@ export class MikroMetric {
   private static serviceName: string;
   private static event: any;
   private static context: any;
-  private static correlationId: string;
+  private static correlationId: string = '';
   private static metric: MetricBaseObject;
 
-  private constructor(namespace: string, serviceName: string, event?: any, context?: any) {
+  private constructor(
+    namespace: string,
+    serviceName: string,
+    event?: any,
+    context?: any,
+    correlationId = '',
+    metadataConfig: StaticMetadataConfigInput | Record<string, any> = {}
+  ) {
     MikroMetric.namespace = namespace;
     MikroMetric.serviceName = serviceName;
     MikroMetric.event = event || {};
     MikroMetric.context = context || {};
-    MikroMetric.metadataConfig = {};
-    MikroMetric.correlationId = '';
+    MikroMetric.metadataConfig = metadataConfig;
+    MikroMetric.correlationId = correlationId;
     MikroMetric.metric = this.createBaseMetricObject();
   }
 
@@ -64,15 +77,19 @@ export class MikroMetric {
   public static start(input?: MikroMetricInput): MikroMetric {
     const namespace = input?.namespace || process.env.MIKROMETRIC_NAMESPACE || '';
     const serviceName = input?.serviceName || process.env.MIKROMETRIC_SERVICE_NAME || '';
-    if (!namespace || !serviceName) throw new MissingRequiredStartParamsError();
+    MikroMetric.assertStartParams(namespace, serviceName);
 
-    const event = input?.event || this.event;
-    const context = input?.context || this.context;
-    const metadataConfig = input?.metadataConfig || this.metadataConfig;
-    const correlationId = input?.correlationId || this.correlationId || '';
+    const { event, context, metadataConfig, correlationId } = MikroMetric.resolveStartState(input);
 
     if (!MikroMetric.instance)
-      MikroMetric.instance = new MikroMetric(namespace, serviceName, event, context);
+      MikroMetric.instance = new MikroMetric(
+        namespace,
+        serviceName,
+        event,
+        context,
+        correlationId,
+        metadataConfig
+      );
 
     MikroMetric.metadataConfig = metadataConfig;
     MikroMetric.namespace = namespace;
@@ -81,16 +98,52 @@ export class MikroMetric {
     MikroMetric.context = context;
     MikroMetric.correlationId = correlationId;
 
+    // Keep the accumulating metric object in sync with the (possibly updated) namespace and service name
+    MikroMetric.syncBaseMetricObject();
+
     return MikroMetric.instance;
   }
 
   /**
-   * @description Reset to fresh state.
+   * @description Assert that the namespace and service name are present and well-formed.
+   */
+  private static assertStartParams(namespace: string, serviceName: string): void {
+    if (!namespace || !serviceName) throw new MissingRequiredStartParamsError();
+
+    MikroMetric.hasNonAsciiCharacters(namespace);
+    MikroMetric.hasNonAsciiCharacters(serviceName);
+    MikroMetric.isLengthWithinBounds(namespace, 255);
+    MikroMetric.isLengthWithinBounds(serviceName, 255);
+  }
+
+  /**
+   * @description Combine explicit input values with any previously remembered values.
+   */
+  private static resolveStartState(input?: MikroMetricInput) {
+    return {
+      event: input?.event || MikroMetric.event,
+      context: input?.context || MikroMetric.context,
+      metadataConfig: input?.metadataConfig || MikroMetric.metadataConfig,
+      correlationId: input?.correlationId || MikroMetric.correlationId
+    };
+  }
+
+  /**
+   * @description Reset the metric log context, erasing any dimensions, metrics, and properties,
+   * as well as the request-scoped `event` and `context`. Configuration such as the namespace,
+   * service name, static metadata, and correlation ID is kept.
    *
    * @example mikroMetric.reset();
    */
   public reset(): void {
-    MikroMetric.instance = new MikroMetric(MikroMetric.namespace, MikroMetric.serviceName);
+    MikroMetric.instance = new MikroMetric(
+      MikroMetric.namespace,
+      MikroMetric.serviceName,
+      undefined,
+      undefined,
+      MikroMetric.correlationId,
+      MikroMetric.metadataConfig
+    );
   }
 
   /**
@@ -99,6 +152,9 @@ export class MikroMetric {
    * This value will be propagated to all future metrics.
    */
   public setCorrelationId(correlationId: string): void {
+    MikroMetric.hasNonAsciiCharacters(correlationId);
+    MikroMetric.isLengthWithinBounds(correlationId, 255);
+
     MikroMetric.correlationId = correlationId;
   }
 
@@ -108,10 +164,11 @@ export class MikroMetric {
    * @example mikroMetric.setNamespace('MyNamespace');
    */
   public setNamespace(namespace: string): void {
-    this.hasNonAsciiCharacters(namespace);
-    this.isLengthWithinBounds(namespace, 255);
+    MikroMetric.hasNonAsciiCharacters(namespace);
+    MikroMetric.isLengthWithinBounds(namespace, 255);
 
     MikroMetric.namespace = namespace;
+    MikroMetric.syncBaseMetricObject();
   }
 
   /**
@@ -133,20 +190,25 @@ export class MikroMetric {
    *
    * From the AWS docs: "A `dimension` is a name/value pair that is part of the identity of a metric. You can assign up to 30 dimensions to a metric".
    *
+   * Putting the same dimension key multiple times will update its value rather than add a duplicate dimension.
+   *
    * @example mikroMetric.putDimension('User', 'Sam Person');
    *
    * @see https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html#Dimension
    */
   public putDimension(key: string, value: string): void {
-    this.hasNonAsciiCharacters(key);
-    this.hasNonAsciiCharacters(value);
-    this.isLengthWithinBounds(key, 255);
-    this.isLengthWithinBounds(value, 1024);
-    this.canAddMoreItemsToArray(MikroMetric.metric._aws.CloudWatchMetrics[0].Dimensions[0], 30);
+    MikroMetric.hasNonAsciiCharacters(key);
+    MikroMetric.hasNonAsciiCharacters(value);
+    MikroMetric.isLengthWithinBounds(key, 255);
+    MikroMetric.isLengthWithinBounds(value, 1024);
 
     this.setProperty(key, value);
 
-    MikroMetric.metric._aws.CloudWatchMetrics[0].Dimensions[0].push(key);
+    const dimensions = MikroMetric.metric._aws.CloudWatchMetrics[0].Dimensions[0];
+    if (dimensions.includes(key)) return;
+
+    MikroMetric.canAddMoreItemsToArray(dimensions, 30);
+    dimensions.push(key);
   }
 
   /**
@@ -157,9 +219,9 @@ export class MikroMetric {
    * @see https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format_Specification.html#CloudWatch_Embedded_Metric_Format_Specification_structure_metricdefinition
    */
   public putMetric(key: string, value: string | number, unit?: Unit): void {
-    this.hasNonAsciiCharacters(key);
-    this.isLengthWithinBounds(key, 255);
-    this.canAddMoreItemsToArray(MikroMetric.metric._aws.CloudWatchMetrics[0].Metrics, 100);
+    MikroMetric.hasNonAsciiCharacters(key);
+    MikroMetric.isLengthWithinBounds(key, 255);
+    MikroMetric.canAddMoreItemsToArray(MikroMetric.metric._aws.CloudWatchMetrics[0].Metrics, 100);
 
     this.setProperty(key, value);
 
@@ -177,8 +239,10 @@ export class MikroMetric {
    * @example mikroMetric.setProperty('RequestId', '422b1569-16f6-4a03-b8f0-fe3fd9b100f8');
    */
   public setProperty(key: string, value: PropertyValue): void {
-    this.hasNonAsciiCharacters(key);
-    this.isLengthWithinBounds(key, 255);
+    if (RESERVED_KEYS.has(key)) throw new ReservedPropertyKeyError(key);
+
+    MikroMetric.hasNonAsciiCharacters(key);
+    MikroMetric.isLengthWithinBounds(key, 255);
 
     MikroMetric.metric[key] = value;
   }
@@ -219,6 +283,15 @@ export class MikroMetric {
   }
 
   /**
+   * @description Keep the service name and namespace in the accumulating metric object in sync with the current static values.
+   */
+  private static syncBaseMetricObject(): void {
+    if (!MikroMetric.metric) return;
+    MikroMetric.metric.service = MikroMetric.serviceName;
+    MikroMetric.metric._aws.CloudWatchMetrics[0].Namespace = MikroMetric.namespace;
+  }
+
+  /**
    * @description Create the metric object.
    */
   private createMetricObject(): MetricObject {
@@ -253,7 +326,7 @@ export class MikroMetric {
   /**
    * @description Check if a string contains any non-ASCII characters.
    */
-  private hasNonAsciiCharacters(stringToTest: string): void {
+  private static hasNonAsciiCharacters(stringToTest: string): void {
     if ([...stringToTest].some((character) => character.charCodeAt(0) > 127))
       throw new HasNonAsciiCharactersError();
   }
@@ -261,14 +334,14 @@ export class MikroMetric {
   /**
    * @description Validate if the length of an array is within acceptable bounds.
    */
-  private canAddMoreItemsToArray(array: any[], maximumLength: number): void {
-    if (array.length > maximumLength) throw new CannotAddMoreItemsToArrayError(maximumLength);
+  private static canAddMoreItemsToArray(array: any[], maximumLength: number): void {
+    if (array.length >= maximumLength) throw new CannotAddMoreItemsToArrayError(maximumLength);
   }
 
   /**
    * @description Validate if the length of a string is within acceptable bounds.
    */
-  private isLengthWithinBounds(value: string, maximumLength: number): void {
+  private static isLengthWithinBounds(value: string, maximumLength: number): void {
     if (value.length === 0 || value.length > maximumLength)
       throw new LengthNotWithinBoundsError(maximumLength);
   }
@@ -294,7 +367,7 @@ export class MikroMetric {
     const sortedOutput: any = {};
 
     Object.entries(input)
-      .sort()
+      .sort(([keyA], [keyB]) => keyA.localeCompare(keyB))
       .forEach(([key, value]) => (sortedOutput[key] = value));
 
     return sortedOutput;

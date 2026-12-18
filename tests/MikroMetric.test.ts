@@ -8,7 +8,8 @@ import {
   CannotAddMoreItemsToArrayError,
   HasNonAsciiCharactersError,
   LengthNotWithinBoundsError,
-  MissingRequiredStartParamsError
+  MissingRequiredStartParamsError,
+  ReservedPropertyKeyError
 } from '../src/application/errors/errors.js';
 
 const config = {
@@ -114,7 +115,6 @@ test('It should set AWS metadata with provided "event" and "context" objects', (
   };
 
   const result: any = mikroMetric.flush();
-  console.log('result', result);
   delete result['_aws'];
   delete result['id'];
   delete result['timestamp'];
@@ -157,7 +157,7 @@ test('It should keep directly set/put properties in output if the property name 
   mikroMetric.putMetric('user', expected);
   const result: any = mikroMetric.flush().user;
 
-  expect(result).toMatchObject(expected);
+  expect(result).toBe(expected);
   clearEnv();
 });
 
@@ -349,4 +349,96 @@ test('It should throw a LengthNotWithinBoundsError if a string is too long', () 
       'Testing'
     )
   ).toThrow(LengthNotWithinBoundsError);
+});
+
+test('It should throw a ReservedPropertyKeyError when using the reserved "_aws" key', () => {
+  const mikroMetric = MikroMetric.start(config);
+
+  expect(() => mikroMetric.setProperty('_aws', 'AnythingHere')).toThrow(ReservedPropertyKeyError);
+  expect(() => mikroMetric.putMetric('_aws', 1)).toThrow(ReservedPropertyKeyError);
+  expect(() => mikroMetric.putDimension('_aws', 'AnythingHere')).toThrow(ReservedPropertyKeyError);
+});
+
+test('It should keep the EMF envelope intact after a reserved key is rejected', () => {
+  const mikroMetric = MikroMetric.start(config);
+
+  try {
+    mikroMetric.setProperty('_aws', 'AnythingHere');
+  } catch {
+    // no-op
+  }
+
+  const log = mikroMetric.flush();
+  expect(log._aws.CloudWatchMetrics[0].Namespace).toBe('MyNamespace');
+});
+
+test('It should not duplicate a dimension when the same key is set twice', () => {
+  const mikroMetric = MikroMetric.start(config);
+
+  mikroMetric.putDimension('User', 'Sam Person');
+  mikroMetric.putDimension('User', 'Other Person');
+
+  const log = mikroMetric.flush();
+  const dimensions = log._aws.CloudWatchMetrics[0].Dimensions[0];
+
+  expect(dimensions.filter((dimension) => dimension === 'User')).toHaveLength(1);
+  expect(log['User']).toBe('Other Person');
+});
+
+test('It should keep the namespace in sync in the EMF object after setNamespace()', () => {
+  const mikroMetric = MikroMetric.start(config);
+
+  mikroMetric.setNamespace('SyncedNamespace');
+  const log = mikroMetric.flush();
+
+  expect(log._aws.CloudWatchMetrics[0].Namespace).toBe('SyncedNamespace');
+
+  mikroMetric.setNamespace('MyNamespace');
+});
+
+test('It should reflect a changed namespace when start() is called again', () => {
+  const mikroMetric = MikroMetric.start({ ...config, namespace: 'RenamedNamespace' });
+
+  const log = mikroMetric.flush();
+
+  expect(log._aws.CloudWatchMetrics[0].Namespace).toBe('RenamedNamespace');
+
+  MikroMetric.start({ ...config, namespace: 'MyNamespace' });
+});
+
+test('It should throw a CannotAddMoreItemsToArrayError when the maximum of 100 metrics is reached', () => {
+  const mikroMetric = MikroMetric.start(config);
+
+  expect(() => {
+    for (let x = 0; x <= 100; x++) {
+      mikroMetric.putMetric(`Metric${x}`, x, 'Count');
+    }
+  }).toThrow(CannotAddMoreItemsToArrayError);
+});
+
+test('It should throw a HasNonAsciiCharactersError when a correlation ID contains non-ASCII characters', () => {
+  const mikroMetric = MikroMetric.start(config);
+
+  expect(() => mikroMetric.setCorrelationId('®')).toThrow(HasNonAsciiCharactersError);
+});
+
+test('It should preserve the correlation ID across a flush', () => {
+  const mikroMetric = MikroMetric.start(config);
+
+  mikroMetric.setCorrelationId('trace-123');
+  mikroMetric.flush();
+  const log = mikroMetric.flush();
+
+  expect(log.correlationId).toBe('trace-123');
+});
+
+test('It should preserve static metadata across a flush', () => {
+  const metadataConfig = { owner: 'MyCompany', team: 'MyTeam' };
+  const mikroMetric = MikroMetric.start({ ...config, metadataConfig });
+
+  mikroMetric.flush();
+  const log: any = mikroMetric.flush();
+
+  expect(log.owner).toBe('MyCompany');
+  expect(log.team).toBe('MyTeam');
 });

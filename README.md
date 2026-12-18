@@ -8,7 +8,6 @@
 
 [![codecov](https://codecov.io/gh/mikaelvesavuori/mikrometric/branch/main/graph/badge.svg?token=S7D3RM9TO7)](https://codecov.io/gh/mikaelvesavuori/mikrometric)
 
-[![Maintainability](https://api.codeclimate.com/v1/badges/d960f299a99a79f781d3/maintainability)](https://codeclimate.com/github/mikaelvesavuori/mikrometric/maintainability)
 
 ---
 
@@ -173,11 +172,33 @@ mikroMetric.getServiceName();
 
 #### Reset
 
-This resets the metric log context and therefore erases any dimensions, metrics, and properties.
+This resets the metric log context, erasing any dimensions, metrics, and properties, as well as the request-scoped `event` and `context`. Configuration such as the namespace, service name, static metadata, and correlation ID is kept.
 
 ```typescript
 mikroMetric.reset();
 ```
+
+### Handling errors
+
+All validation errors are exported from the package root and extend `Error`, so you can catch specific failure modes:
+
+```typescript
+import { MikroMetric, ReservedPropertyKeyError } from 'mikrometric';
+
+try {
+  mikroMetric.setProperty('_aws', 'not allowed');
+} catch (error) {
+  if (error instanceof ReservedPropertyKeyError) {
+    // no-op
+  }
+}
+```
+
+- `MissingRequiredStartParamsError` — namespace and/or service name missing when starting
+- `HasNonAsciiCharactersError` — a string contained non-ASCII characters
+- `LengthNotWithinBoundsError` — a string was empty or longer than allowed
+- `CannotAddMoreItemsToArrayError` — the metric log already holds the maximum number of dimensions (30) or metrics (100)
+- `ReservedPropertyKeyError` — a reserved key (currently `_aws`) was used
 
 ## Configuration
 

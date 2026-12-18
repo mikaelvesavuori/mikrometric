@@ -1,7 +1,7 @@
 {
   "name": "mikrometric",
   "description": "mikrometric is a Lambda-oriented lightweight wrapper for producing AWS CloudWatch Embedded Metric Format-compatible metric logs.",
-  "version": "1.0.11",
+  "version": "1.1.0",
   "author": "Mikael Vesavuori",
   "license": "MIT",
   "type": "module",
@@ -12,6 +12,10 @@
       "require": "./lib/index.cjs",
       "import": "./lib/index.js"
     }
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
   },
   "repository": {
     "type": "git",
@@ -36,9 +40,10 @@
     "!/tests"
   ],
   "scripts": {
-    "start": "npx ts-node src/index.ts",
     "test": "npx vitest run --coverage",
     "test:watch": "npx vitest",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.build.json",
     "build": "npm run clean && tsup src --format esm,cjs --dts && mv dist lib",
     "clean": "rm -rf lib && rm -rf dist",
     "package": "npm pack",
@@ -52,18 +57,18 @@
     "aws-metadata-utils": "1"
   },
   "devDependencies": {
-    "@types/node": "20",
-    "@typescript-eslint/eslint-plugin": "7",
-    "@typescript-eslint/parser": "7",
-    "@vitest/coverage-v8": "1",
-    "eslint": "8",
-    "eslint-config-prettier": "9",
+    "@eslint/js": "10",
+    "@types/node": "26",
+    "@vitest/coverage-v8": "5",
+    "eslint": "10",
+    "eslint-config-prettier": "10",
     "eslint-plugin-prettier": "5",
     "husky": "9",
     "prettier": "3",
-    "tsup": "8",
-    "typescript": "5",
+    "tsup": "9",
     "typedoc": "0",
-    "vitest": "1"
+    "typescript": "5.9",
+    "typescript-eslint": "8",
+    "vitest": "5"
   }
 }
