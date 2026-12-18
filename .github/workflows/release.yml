@@ -30,9 +30,6 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Codecov
-        uses: codecov/codecov-action@v7
-
   publish-npm:
     needs: ['build-unix']
     runs-on: ubuntu-latest
